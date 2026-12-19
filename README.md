@@ -67,4 +67,4 @@ bash build.sh          # 需要 JDK 17+ 与 Android SDK 34
 
 MIT © 2026 CatalpaNubes
 
-> （注：部分内容由豆包 AI 生成）
+> （注：部分内容由 AI 生成）
