@@ -116,6 +116,11 @@ public class CueView extends View {
     private long startTime;
     private boolean running;
     private boolean noSensor;
+    /** 车停稳了：圆点淡出，避免「没动还乱飘」 */
+    private boolean stationary;
+    /** 手/手机正在被转动：圆点立刻收住，不跟手飘 */
+    private boolean rotating;
+    private float stopFade = 1f;
 
     public CueView(Context context, boolean overlayMode) {
         this(context, overlayMode, false);
@@ -169,6 +174,26 @@ public class CueView extends View {
         invalidate();
     }
 
+    /** 车停稳 / 重新起步。停稳时圆点淡出，起步后立刻淡回来。 */
+    public void setStationary(boolean s) {
+        if (stationary == s) return;
+        stationary = s;
+        postInvalidateOnAnimation();
+    }
+
+    /** 翻腕过滤：手在转的时候圆点立刻停住并归位（不是等手停下来才归位）。 */
+    public void setRotating(boolean r) {
+        if (rotating == r) return;
+        rotating = r;
+        if (r) {
+            // 立刻掐掉还没归位的飞点和位移，避免残留拖影被看成"手在带它走"
+            flyCount = 0;
+            emitTimer = 0f;
+            trailTimer = 0f;
+        }
+        postInvalidateOnAnimation();
+    }
+
     public void setNoSensor(boolean b) {
         noSensor = b;
         invalidate();
@@ -182,6 +207,7 @@ public class CueView extends View {
         dx = dy = targetX = targetY = 0f;
         motion = 0f;
         peakMotion = 0f;
+        stopFade = 1f;
         flyCount = 0;
         postInvalidateOnAnimation();
     }
@@ -192,6 +218,13 @@ public class CueView extends View {
 
     public void pushAccel(float sx, float sy, float dt) {
         // 强平滑：抹掉手抖和轮子高频震动；灵敏模式：几乎实时跟随，反应快但略抖
+        if (rotating) {
+            // 手在转：这一帧根本不吃输入，也不留残余
+            fx = 0f;
+            fy = 0f;
+            sx = 0f;
+            sy = 0f;
+        }
         float tau = smoothEnabled ? 0.08f : 0.024f;
         float a1 = (float) (1.0 - Math.exp(-dt / tau));
         fx += (sx - fx) * a1;
@@ -605,7 +638,6 @@ public class CueView extends View {
         super.onDraw(canvas);
 
         long now = SystemClock.uptimeMillis();
-        long elapsedForHint = now - startTime;
         float dt = lastFrame == 0 ? 0.016f : (now - lastFrame) / 1000f;
         lastFrame = now;
         if (dt > 0.05f) dt = 0.05f;
@@ -614,8 +646,13 @@ public class CueView extends View {
             // 不同模式跟随速度不同：跟随漂移故意做得很慢
             float tau = mode == MODE_FOLLOW ? 0.55f : 0.13f;
             float k = (float) (1.0 - Math.exp(-dt / tau));
-            dx += (targetX - dx) * k;
-            dy += (targetY - dy) * k;
+            if (rotating) {
+                // 翻腕期：位置完全定住，一点都不跟手走；只让尺寸/亮度慢慢收下来
+                motion *= (float) (1.0 - Math.exp(-dt / 0.12f));
+            } else {
+                dx += (targetX - dx) * k;
+                dy += (targetY - dy) * k;
+            }
 
             if (motion < 0.04f) {
                 // 回中：边缘点阵较快归位，跟随漂移慢慢漂回去
@@ -636,9 +673,14 @@ public class CueView extends View {
         float r0 = baseRadius();
         float motionR = r0 * (1.0f + 0.22f * motion);
 
+        // 停车淡出 / 起步淡入
+        float fadeTarget = stationary ? 0f : 1f;
+        stopFade += (fadeTarget - stopFade) * (float) (1.0 - Math.exp(-dt / 0.30f));
+
         // 亮度：静止时也保证看得清，晃动时更亮
         int a = dotAlpha;
-        int aLive = Math.min(255, (int) (a * 0.85f + (255 - a * 0.85f) * 0.55f * motion));
+        int aLive = Math.min(255,
+                (int) ((a * 0.85f + (255 - a * 0.85f) * 0.55f * motion) * stopFade));
 
         boolean useImg = hasImage();
         float imgSize = imgRes * dotScale * (1.0f + 0.22f * motion);
@@ -682,35 +724,19 @@ public class CueView extends View {
             }
         }
 
-        if (running && !previewMode) {
-            long showFor = overlayMode ? 2500 : 6000;
-            if (elapsedForHint < showFor && !overlayMode) {
-                float fade = elapsedForHint < 1000 ? elapsedForHint / 1000f
-                        : (elapsedForHint > showFor - 1500
-                        ? (showFor - elapsedForHint) / 1500f : 1f);
-                if (fade < 0) fade = 0;
-                if (fade > 1) fade = 1;
-                textPaint.setAlpha((int) (fade * 190));
-                canvas.drawText("手机随车晃动时，边缘圆点会跟着反向运动", viewW / 2f, viewH * 0.90f, textPaint);
-                textPaint.setAlpha((int) (fade * 120));
-                canvas.drawText("轻放腿上或手持，别挡住屏幕下方传感器", viewW / 2f, viewH * 0.90f + 22 * density, textPaint);
-            }
-
-            if (noSensor && !overlayMode) {
-                textPaint.setAlpha(200);
-                canvas.drawText("这台设备没有可用的加速度传感器", viewW / 2f, viewH / 2f, textPaint);
-            }
+        if (running && noSensor && !overlayMode && !previewMode) {
+            textPaint.setAlpha(200);
+            canvas.drawText(L.t(getContext(), "no_sensor"), viewW / 2f, viewH / 2f, textPaint);
         }
 
         // 只在真正有变化时才继续要下一帧：静止时彻底停帧，避免常驻狂刷耗电
         boolean needFrame = flyCount > 0
                 || (imgAnimated && running)
+                || Math.abs(fadeTarget - stopFade) > 0.01f
+                || Math.abs(dx) > 0.2f || Math.abs(dy) > 0.2f
                 || motion > 0.01f
                 || Math.abs(targetX - dx) > 0.6f
                 || Math.abs(targetY - dy) > 0.6f;
-        if (!overlayMode && !previewMode && elapsedForHint < 6000) {
-            needFrame = true;
-        }
         if (running && needFrame) {
             postInvalidateOnAnimation();
         }

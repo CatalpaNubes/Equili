@@ -3,7 +3,7 @@
 ### 防晕车 · 悬浮光点
 
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white&style=flat-square)
-![Version](https://img.shields.io/badge/v1.0-2F6BFF?style=flat-square)
+![Version](https://img.shields.io/badge/v1.2-2F6BFF?style=flat-square)
 ![License](https://img.shields.io/badge/MIT-blue?style=flat-square)
 
 ---
@@ -22,11 +22,19 @@
 
 ### 下载
 
-**[→ 点这里下载 Equili_1.0.apk](../../releases/latest)**
+**[→ 点这里下载最新 APK](../../releases/latest)**
 
 安装后授予「显示在其他应用上层」权限即可，其余按需调整。
 
 ---
+
+### 1.2 更新
+
+- **Aurora UI 抽屉式面板**：主界面只留实时预览 + 主开关，模式 / 外观 / 智能 / 状态 / 界面 / 帮助 收进六个右侧抽屉
+- **界面自定义**：三套方案预设（磨砂 / 霓虹 / 素净）、5 种材质、4 套强调色、圆角 / 密度 / 字号 / 抽屉宽度 / 动效，支持极光背景与网格
+- **手腕翻动 & 手抖过滤重做**（MotionGate）：One Euro 滤波 + 陀螺仪角速度闸门，翻腕时圆点直接定住不动；无陀螺仪时用重力方向估转角
+- **停车自动隐藏**：用 1 秒滑窗的加速度标准差与角速度能量判断停稳，停稳后圆点淡出省电，起步立即淡入
+- **始终挂载原始加速度**：负责去重力与判转动，姿态估计更稳
 
 ### 模式
 

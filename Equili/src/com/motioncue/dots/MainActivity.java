@@ -17,13 +17,15 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.ImageView;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -32,419 +34,785 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /**
- * Equili 控制面板。
- * 只保留必要控件：模式、数量、大小、不透明度、距离、配色、响应、图标、状态、开关。
+ * Equili 1.2 · Aurora UI 控制面板（抽屉版）。
+ *
+ * 主界面只留：品牌栏 / 实时预览 / 主开关 / 五个抽屉入口 / 版本行，
+ * 不含任何解释性文字。模式、外观、智能、状态、界面设置、帮助全部收进右侧抽屉；
+ * 材质、强调色、圆角、极光背景、语言在「界面」抽屉里切换并持久化。
+ * 核心业务逻辑（权限、服务启停、参数读写、悬浮层刷新）与 1.2 原版一致。
  */
 public class MainActivity extends Activity implements SensorEventListener {
 
     private static final int REQ_NOTIF = 101;
     private static final int REQ_PICK = 102;
 
-    private static final int COLOR_BG = 0xFF0B0C10;
-    private static final int COLOR_CARD = 0xFF15171E;
-    private static final int COLOR_TEXT = 0xFFF2F4F8;
-    private static final int COLOR_TEXT_SUB = 0xFF8E94A6;
-    private static final int COLOR_PRIMARY = 0xFF2F6BFF;
-    private static final int COLOR_OK = 0xFF4FD08A;
-    private static final int COLOR_BAD = 0xFFFF6B6B;
-    private static final int COLOR_WARN = 0xFFFFB020;
+    private static final int D_MODE = 0;
+    private static final int D_LOOK = 1;
+    private static final int D_SMART = 2;
+    private static final int D_STATUS = 3;
+    private static final int D_UI = 4;
+    private static final int D_HELP = 5;
 
-    private static final String SPONSOR_URL = "https://afdian.com/u/a25fc462fb7911f1b52652540083324c";
     private static final String FEEDBACK_MAIL = "154860285@qq.com";
-
-    private float d;
-
-    private TextView statusOverlay;
-    private TextView statusNotif;
-    private TextView statusBattery;
-    private TextView statusSensor;
+    private static final String SPONSOR_URL =
+            "https://afdian.com/u/a25fc462fb7911f1b52652540083324c";
 
     private PreviewView preview;
-    private TextView valueCount;
-    private TextView valueScale;
-    private TextView valueAlpha;
-    private TextView valueDist;
-    private TextView modeTitleView;
-    private Button styleDual, styleWhite, styleBlack;
-    private Button res32, res64, res128;
-    private Button sensSmooth, sensFast;
+    private Button primaryBtn;
+    private View primaryGlow;
+    private View primaryDot;
+    private Ui.Drawer drawer;
     private AlertDialog picker;
 
-    private final Button[] modeButtons = new Button[6];
+    private final LinearLayout[] modeCards = new LinearLayout[6];
     private static final int[] MODE_VALUES = {
             Prefs.MODE_EDGE, Prefs.MODE_COPY, Prefs.MODE_FOLLOW,
             Prefs.MODE_TRAIL, Prefs.MODE_SPREAD, Prefs.MODE_VMC};
+    private static final String[] MODE_KEYS = {
+            "m_edge", "m_copy", "m_follow", "m_trail", "m_spread", "m_vmc"};
+    private static final String[] MODE_EN = {
+            "EDGE", "COPY", "FOLLOW", "TRAIL", "SPREAD", "DRIFT"};
 
+    private final Ui.StatusRow[] statusRows = new Ui.StatusRow[4];
     private SensorManager sensorManager;
-    private final float[] grav = new float[3];
-    private boolean gravInit;
-    private long sensorTs;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        d = getResources().getDisplayMetrics().density;
+        Ui.apply(this);
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Ui.BG_DEEP);
+        root.addView(new Ui.Backdrop(this), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(COLOR_BG);
         scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        root.addView(scroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(px(20), px(36), px(20), px(28));
-        scroll.addView(root, new ViewGroup.LayoutParams(
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.pad(20), Ui.pad(32), Ui.pad(20), Ui.pad(36));
+        scroll.addView(content, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // ---------- 标题 + 帮助 ----------
-        LinearLayout topRow = new LinearLayout(this);
-        topRow.setOrientation(LinearLayout.HORIZONTAL);
-        root.addView(topRow, matchWrap());
+        buildHeader(content);
+        buildPreview(content);
+        buildPrimary(content);
+        buildEntries(content);
+        buildFooter(content);
+
+        drawer = new Ui.Drawer(this);
+        root.addView(drawer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        setContentView(root);
+        refreshAll();
+    }
+
+    // ============================================================ 主界面：头部
+
+    private void buildHeader(LinearLayout root) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(row, matchWrap());
+
+        FrameLayout badge = new FrameLayout(this);
+        GradientDrawable ring = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR, Ui.GRAD);
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setCornerRadius(Ui.dp(22));
+        badge.setBackground(ring);
+        if (Build.VERSION.SDK_INT >= 21) badge.setElevation(Ui.dp(8));
+        View core = new View(this);
+        core.setBackground(Ui.oval(0xFFF2F5FF));
+        badge.addView(core, new FrameLayout.LayoutParams(Ui.dp(12), Ui.dp(12), Gravity.CENTER));
+        row.addView(badge, new LinearLayout.LayoutParams(Ui.dp(44), Ui.dp(44)));
 
         TextView title = new TextView(this);
         title.setText("Equili");
-        title.setTextSize(24);
-        title.setTextColor(COLOR_TEXT);
-        topRow.addView(title, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        title.setTextSize(Ui.sp(27));
+        title.setTextColor(Ui.TEXT);
+        title.setLetterSpacing(0.045f);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.leftMargin = Ui.dp(13);
+        row.addView(title, tlp);
 
-        Button helpBtn = smallButton(topRow, L.t(this, "help"));
-        helpBtn.setOnClickListener(new View.OnClickListener() {
+        Button help = new Button(this);
+        help.setText("?");
+        help.setTextSize(15);
+        help.setAllCaps(false);
+        help.setPadding(0, 0, 0, 0);
+        help.setBackground(Ui.cardBg());
+        help.setTextColor(Ui.SUB);
+        row.addView(help, new LinearLayout.LayoutParams(Ui.dp(38), Ui.dp(38)));
+        help.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showHelp();
+                openDrawer(D_HELP);
+            }
+        });
+    }
+
+    // ============================================================ 主界面：预览
+
+    private void buildPreview(LinearLayout root) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Ui.cardBg());
+        card.setPadding(Ui.pad(12), Ui.pad(12), Ui.pad(12), Ui.pad(12));
+        if (Build.VERSION.SDK_INT >= 21) card.setElevation(Ui.dp(8));
+        LinearLayout.LayoutParams clp = matchWrap();
+        clp.topMargin = Ui.pad(22);
+        root.addView(card, clp);
+
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setBackground(Ui.solid(0xFF080C18, Ui.r(14), Ui.STROKE));
+        if (Build.VERSION.SDK_INT >= 21) wrap.setClipToOutline(true);
+        card.addView(wrap, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.pad(196)));
+
+        preview = new PreviewView(this);
+        wrap.addView(preview, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        addCorner(wrap, Gravity.TOP | Gravity.LEFT);
+        addCorner(wrap, Gravity.TOP | Gravity.RIGHT);
+        addCorner(wrap, Gravity.BOTTOM | Gravity.LEFT);
+        addCorner(wrap, Gravity.BOTTOM | Gravity.RIGHT);
+
+        View line = new View(this);
+        line.setBackground(Ui.grad(Ui.GRAD, Ui.r(1)));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(2));
+        blp.topMargin = Ui.dp(12);
+        card.addView(line, blp);
+    }
+
+    private void addCorner(FrameLayout wrap, int gravity) {
+        View v = new View(this);
+        v.setBackgroundColor(Ui.alpha(Ui.A1, 0x55));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(Ui.dp(14), 1, gravity);
+        if ((gravity & Gravity.LEFT) != 0) lp.leftMargin = Ui.dp(10);
+        if ((gravity & Gravity.RIGHT) != 0) lp.rightMargin = Ui.dp(10);
+        if ((gravity & Gravity.TOP) != 0) lp.topMargin = Ui.dp(10);
+        if ((gravity & Gravity.BOTTOM) != 0) lp.bottomMargin = Ui.dp(10);
+        wrap.addView(v, lp);
+    }
+
+    // ============================================================ 主界面：主开关
+
+    private void buildPrimary(LinearLayout root) {
+        FrameLayout wrap = new FrameLayout(this);
+        LinearLayout.LayoutParams wlp = matchWrap();
+        wlp.topMargin = Ui.pad(20);
+        root.addView(wrap, wlp);
+
+        primaryGlow = new View(this);
+        primaryGlow.setBackground(Ui.glowUnder());
+        FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(70));
+        glp.leftMargin = -Ui.dp(3);
+        glp.rightMargin = -Ui.dp(3);
+        primaryGlow.setVisibility(Ui.glow ? View.VISIBLE : View.GONE);
+        wrap.addView(primaryGlow, glp);
+
+        primaryBtn = new Button(this);
+        primaryBtn.setAllCaps(false);
+        primaryBtn.setTextSize(Ui.sp(16));
+        primaryBtn.setLetterSpacing(0.04f);
+        wrap.addView(primaryBtn, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(58)));
+        primaryBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (isRunning()) {
+                    Intent i = new Intent(MainActivity.this, OverlayService.class);
+                    i.setAction(OverlayService.ACTION_STOP);
+                    startService(i);
+                    toast(L.t(MainActivity.this, "stopped"));
+                    primaryBtn.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            updatePrimary();
+                        }
+                    }, 300);
+                } else {
+                    startCue();
+                }
             }
         });
 
-        // ---------- 语言 ----------
-        LinearLayout langRow = new LinearLayout(this);
-        langRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams langLp = matchWrap();
-        langLp.topMargin = px(10);
-        root.addView(langRow, langLp);
+        primaryDot = new View(this);
+        primaryDot.setBackground(Ui.oval(Ui.MUTED));
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(Ui.dp(9), Ui.dp(9),
+                Gravity.START | Gravity.CENTER_VERTICAL);
+        dlp.leftMargin = Ui.dp(22);
+        wrap.addView(primaryDot, dlp);
+        updatePrimary();
+    }
 
-        String[] langNames = {"中文", "EN", "日本語", "한국어"};
-        final int[] langValues = {L.ZH, L.EN, L.JA, L.KO};
-        int curLang = Prefs.getLang(this);
-        for (int i = 0; i < langNames.length; i++) {
-            final int lv = langValues[i];
-            Button b = new Button(this);
-            b.setText(langNames[i]);
-            b.setAllCaps(false);
-            b.setTextSize(12);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, px(38), 1f);
-            if (i < langNames.length - 1) lp.rightMargin = px(6);
-            langRow.addView(b, lp);
-            paintChoiceButton(b, curLang == lv);
-            b.setOnClickListener(new View.OnClickListener() {
+    private boolean isRunning() {
+        return OverlayService.instance != null;
+    }
+
+    private void updatePrimary() {
+        if (primaryBtn == null) return;
+        boolean run = isRunning();
+        primaryBtn.setText(L.t(this, run ? "stop" : "start"));
+        if (run) {
+            primaryBtn.setBackground(Ui.solid(0x00101828, Ui.r(29), Ui.A1));
+            primaryBtn.setTextColor(Ui.A1);
+            primaryGlow.setAlpha(Ui.glow ? 0.22f : 0f);
+        } else {
+            primaryBtn.setBackground(Ui.grad(Ui.GRAD, Ui.r(29)));
+            primaryBtn.setTextColor(Color.WHITE);
+            primaryGlow.setAlpha(Ui.glow ? 1f : 0f);
+        }
+        ((GradientDrawable) primaryDot.getBackground()).setColor(run ? Ui.OK : Ui.MUTED);
+    }
+
+    // ============================================================ 主界面：抽屉入口
+
+    private void buildEntries(LinearLayout root) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = matchWrap();
+        rlp.topMargin = Ui.pad(22);
+        root.addView(row, rlp);
+
+        final int[] which = {D_MODE, D_LOOK, D_SMART, D_UI, D_STATUS};
+        String[] labels = {
+                L.t(this, "d_mode"), L.t(this, "d_look"), L.t(this, "d_smart"),
+                L.t(this, "d_ui"), L.t(this, "d_status")};
+        for (int i = 0; i < which.length; i++) {
+            final int w = which[i];
+            LinearLayout e = Ui.entry(this, labels[i], new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    Prefs.setLang(MainActivity.this, lv);
-                    recreate();
+                    openDrawer(w);
                 }
             });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.pad(74), 1f);
+            if (i > 0) lp.leftMargin = Ui.dp(6);
+            row.addView(e, lp);
         }
+    }
 
-        // ---------- 预览 ----------
-        preview = new PreviewView(this);
-        GradientDrawable prevBg = new GradientDrawable();
-        prevBg.setColor(COLOR_CARD);
-        prevBg.setCornerRadius(px(12));
-        preview.setBackground(prevBg);
-        LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, px(120));
-        prevLp.topMargin = px(14);
-        root.addView(preview, prevLp);
+    private void buildFooter(LinearLayout root) {
+        TextView ver = new TextView(this);
+        ver.setText("Equili 1.2 · Aurora UI");
+        ver.setTextSize(Ui.sp(10));
+        ver.setGravity(Gravity.CENTER);
+        ver.setTextColor(Ui.MUTED);
+        ver.setLetterSpacing(0.10f);
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.topMargin = Ui.pad(26);
+        root.addView(ver, lp);
+    }
 
-        // ---------- 运动模式 ----------
-        LinearLayout modeCard = card(root);
+    // ============================================================ 抽屉调度
 
-        modeTitleView = new TextView(this);
-        modeTitleView.setText(L.t(this, "mode") + " · " + modeName(Prefs.getMode(this)));
-        modeTitleView.setTextSize(13);
-        modeTitleView.setTextColor(COLOR_TEXT);
-        modeCard.addView(modeTitleView);
+    private void openDrawer(int which) {
+        drawer.clearContent();
+        switch (which) {
+            case D_MODE:
+                drawer.setTitle(L.t(this, "d_mode"));
+                buildModeDrawer(drawer);
+                break;
+            case D_LOOK:
+                drawer.setTitle(L.t(this, "d_look"));
+                buildLookDrawer(drawer);
+                break;
+            case D_SMART:
+                drawer.setTitle(L.t(this, "d_smart"));
+                buildSmartDrawer(drawer);
+                break;
+            case D_STATUS:
+                drawer.setTitle(L.t(this, "d_status"));
+                buildStatusDrawer(drawer);
+                break;
+            case D_UI:
+                drawer.setTitle(L.t(this, "d_ui"));
+                buildUiDrawer(drawer);
+                break;
+            case D_HELP:
+                drawer.setTitle(L.t(this, "help"));
+                buildHelpDrawer(drawer);
+                break;
+            default:
+                return;
+        }
+        drawer.show();
+    }
 
-        LinearLayout modeRow1 = new LinearLayout(this);
-        modeRow1.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams mr1 = matchWrap();
-        mr1.topMargin = px(8);
-        modeCard.addView(modeRow1, mr1);
+    private void add(View v) {
+        drawer.addContent(v);
+    }
 
-        LinearLayout modeRow2 = new LinearLayout(this);
-        modeRow2.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams mr2 = matchWrap();
-        mr2.topMargin = px(6);
-        modeCard.addView(modeRow2, mr2);
+    /** 视觉设置变更后重建界面（与语言切换走同一条路径） */
+    private void retheme() {
+        Ui.apply(this);
+        recreate();
+    }
 
-        modeButtons[0] = makeModeButton(modeRow1, L.t(this, "m_edge"), Prefs.MODE_EDGE);
-        modeButtons[1] = makeModeButton(modeRow1, L.t(this, "m_copy"), Prefs.MODE_COPY);
-        modeButtons[2] = makeModeButton(modeRow1, L.t(this, "m_follow"), Prefs.MODE_FOLLOW);
-        modeButtons[3] = makeModeButton(modeRow2, L.t(this, "m_trail"), Prefs.MODE_TRAIL);
-        modeButtons[4] = makeModeButton(modeRow2, L.t(this, "m_spread"), Prefs.MODE_SPREAD);
-        modeButtons[5] = makeModeButton(modeRow2, L.t(this, "m_vmc"), Prefs.MODE_VMC);
+    // ============================================================ 抽屉：模式
+
+    private void buildModeDrawer(Ui.Drawer d) {
+        String[] nums = {"01", "02", "03", "04", "05", "06"};
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = matchWrap();
+            if (r == 1) rlp.topMargin = Ui.dp(8);
+            add(row);
+            for (int c = 0; c < 3; c++) {
+                final int idx = r * 3 + c;
+                LinearLayout item = Ui.modeCard(this, nums[idx],
+                        L.t(this, MODE_KEYS[idx]), MODE_EN[idx]);
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                        0, Ui.dp(76), 1f);
+                if (c > 0) ilp.leftMargin = Ui.dp(8);
+                row.addView(item, ilp);
+                item.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        Prefs.setMode(MainActivity.this, MODE_VALUES[idx]);
+                        refreshModeButtons();
+                        applyLive();
+                    }
+                });
+                modeCards[idx] = item;
+            }
+        }
         refreshModeButtons();
+    }
 
-        // ---------- 参数 ----------
-        LinearLayout card = card(root);
+    private void refreshModeButtons() {
+        int cur = Prefs.getMode(this);
+        for (int i = 0; i < MODE_VALUES.length; i++) {
+            Ui.paintMode(modeCards[i], cur == MODE_VALUES[i]);
+        }
+    }
 
-        final String kDots = L.t(this, "dots");
-        valueCount = addSliderLabel(card, kDots + " · " + Prefs.getCount(this));
-        addSlider(card, 8, 24, Prefs.getCount(this), new OnIntChange() {
+    // ============================================================ 抽屉：外观
+
+    private void buildLookDrawer(Ui.Drawer d) {
+        slider("dots", 8, 24, Prefs.getCount(this), "%d", new IntSetter() {
             @Override
-            public void onChanged(int v) {
+            public void set(int v) {
                 Prefs.setCount(MainActivity.this, v);
-                valueCount.setText(kDots + " · " + v);
                 applyLive();
             }
-        });
+        }, 1f);
 
-        final String kSize = L.t(this, "size");
-        int scaleProgress = (int) (Prefs.getScale(this) * 100);
-        valueScale = addSliderLabel(card, kSize + " · " + scaleProgress + "%");
-        addSlider(card, 60, 220, scaleProgress, new OnIntChange() {
+        slider("size", 60, 220, (int) (Prefs.getScale(this) * 100), "%d%%", new IntSetter() {
             @Override
-            public void onChanged(int v) {
+            public void set(int v) {
                 Prefs.setScale(MainActivity.this, v / 100f);
-                valueScale.setText(kSize + " · " + v + "%");
                 applyLive();
             }
-        });
+        }, 1f);
 
-        final String kAlpha = L.t(this, "opacity");
-        int alphaP = Prefs.getAlpha(this);
-        valueAlpha = addSliderLabel(card, kAlpha + " · " + (int) (alphaP * 100f / 255f) + "%");
-        addSlider(card, 60, 255, alphaP, new OnIntChange() {
+        slider("opacity", 30, 255, Prefs.getAlpha(this), "%d%%", new IntSetter() {
             @Override
-            public void onChanged(int v) {
+            public void set(int v) {
                 Prefs.setAlpha(MainActivity.this, v);
-                valueAlpha.setText(kAlpha + " · " + (int) (v * 100f / 255f) + "%");
                 applyLive();
             }
-        });
+        }, 100f / 255f);
 
-        final String kDist = L.t(this, "distance");
-        int distP = (int) (Prefs.getDistance(this) * 100);
-        valueDist = addSliderLabel(card, kDist + " · " + distP + "%");
-        addSlider(card, 30, 200, distP, new OnIntChange() {
-            @Override
-            public void onChanged(int v) {
-                Prefs.setDistance(MainActivity.this, v / 100f);
-                valueDist.setText(kDist + " · " + v + "%");
-                applyLive();
-            }
-        });
+        slider("distance", 30, 200, (int) (Prefs.getDistance(this) * 100), "%d%%",
+                new IntSetter() {
+                    @Override
+                    public void set(int v) {
+                        Prefs.setDistance(MainActivity.this, v / 100f);
+                        applyLive();
+                    }
+                }, 1f);
 
-        // 配色
-        addSliderLabel(card, L.t(this, "colors"));
-        LinearLayout styleRow = new LinearLayout(this);
-        styleRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams rowLp = matchWrap();
-        rowLp.topMargin = px(4);
-        rowLp.bottomMargin = px(6);
-        card.addView(styleRow, rowLp);
-        styleDual = makeChoiceButton(styleRow, L.t(this, "c_dual"));
-        styleWhite = makeChoiceButton(styleRow, L.t(this, "c_white"));
-        styleBlack = makeChoiceButton(styleRow, L.t(this, "c_black"));
-        styleDual.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Prefs.setStyle(MainActivity.this, Prefs.STYLE_DUAL);
-                refreshStyleButtons();
-                applyLive();
-            }
-        });
-        styleWhite.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Prefs.setStyle(MainActivity.this, Prefs.STYLE_WHITE);
-                refreshStyleButtons();
-                applyLive();
-            }
-        });
-        styleBlack.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Prefs.setStyle(MainActivity.this, Prefs.STYLE_BLACK);
-                refreshStyleButtons();
-                applyLive();
-            }
-        });
-        refreshStyleButtons();
+        final Ui.SegBar colorSeg = Ui.optionRow(drawerBody(), L.t(this, "colors"),
+                new String[]{L.t(this, "c_dual"), L.t(this, "c_white"), L.t(this, "c_black")},
+                Ui.dp(32), new Ui.OnSelect() {
+                    @Override
+                    public void onSelect(int index) {
+                        Prefs.setStyle(MainActivity.this,
+                                new int[]{Prefs.STYLE_DUAL, Prefs.STYLE_WHITE,
+                                        Prefs.STYLE_BLACK}[index]);
+                        applyLive();
+                    }
+                });
+        int style = Prefs.getStyle(this);
+        colorSeg.setSelected(style == Prefs.STYLE_DUAL ? 0
+                : (style == Prefs.STYLE_WHITE ? 1 : 2));
 
-        // 响应
-        addSliderLabel(card, L.t(this, "response"));
-        LinearLayout sensRow = new LinearLayout(this);
-        sensRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams sensLp = matchWrap();
-        sensLp.topMargin = px(4);
-        sensLp.bottomMargin = px(6);
-        card.addView(sensRow, sensLp);
-        sensSmooth = makeChoiceButton(sensRow, L.t(this, "r_smooth"));
-        sensFast = makeChoiceButton(sensRow, L.t(this, "r_fast"));
-        sensSmooth.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Prefs.setSmooth(MainActivity.this, true);
-                refreshSensButtons();
-                applyLive();
-            }
-        });
-        sensFast.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Prefs.setSmooth(MainActivity.this, false);
-                refreshSensButtons();
-                applyLive();
-            }
-        });
-        refreshSensButtons();
+        final Ui.SegBar sensSeg = Ui.optionRow(drawerBody(), L.t(this, "response"),
+                new String[]{L.t(this, "r_smooth"), L.t(this, "r_fast")},
+                Ui.dp(32), new Ui.OnSelect() {
+                    @Override
+                    public void onSelect(int index) {
+                        Prefs.setSmooth(MainActivity.this, index == 0);
+                        applyLive();
+                    }
+                });
+        sensSeg.setSelected(Prefs.getSmooth(this) ? 0 : 1);
 
-        // ---------- 图标 ----------
-        LinearLayout iconCard = card(root);
-        addSliderLabel(iconCard, L.t(this, "icon"));
+        final Ui.SegBar resSeg = Ui.optionRow(drawerBody(), L.t(this, "icon"),
+                new String[]{"32", "64", "128"}, Ui.dp(32), new Ui.OnSelect() {
+                    @Override
+                    public void onSelect(int index) {
+                        final int[] vals = {32, 64, 128};
+                        Prefs.setImgRes(MainActivity.this, vals[index]);
+                        applyLive();
+                    }
+                });
+        int res = Prefs.getImgRes(this);
+        resSeg.setSelected(res == 32 ? 0 : (res == 64 ? 1 : 2));
 
-        Button changeImg = makeFullButton(iconCard, L.t(this, "change_img"));
-        changeImg.setOnClickListener(new View.OnClickListener() {
+        Button change = textButton(L.t(this, "change_img"));
+        change.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 showImagePicker();
             }
         });
+    }
 
-        LinearLayout resRow = new LinearLayout(this);
-        resRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams resLp = matchWrap();
-        resLp.topMargin = px(8);
-        iconCard.addView(resRow, resLp);
+    /** 抽屉内容容器（供 Ui.optionRow 等需要 LinearLayout 的工厂使用） */
+    private LinearLayout drawerBody() {
+        return drawer.body();
+    }
 
-        TextView resLabel = new TextView(this);
-        resLabel.setText(L.t(this, "resolution"));
-        resLabel.setTextSize(13);
-        resLabel.setTextColor(COLOR_TEXT_SUB);
-        LinearLayout.LayoutParams rlLp = new LinearLayout.LayoutParams(0, px(40), 1.2f);
-        resRow.addView(resLabel, rlLp);
+    // ============================================================ 抽屉：智能
 
-        res32 = makeChoiceButton(resRow, "32");
-        res64 = makeChoiceButton(resRow, "64");
-        res128 = makeChoiceButton(resRow, "128");
-        res32.setOnClickListener(new View.OnClickListener() {
+    private void buildSmartDrawer(Ui.Drawer d) {
+        addSwitch(L.t(this, "sw_wrist"), Prefs.getWristFilter(this), new BoolSetter() {
             @Override
-            public void onClick(View v) {
-                setRes(32);
+            public void set(boolean v) {
+                Prefs.setWristFilter(MainActivity.this, v);
+                applyLive();
             }
         });
-        res64.setOnClickListener(new View.OnClickListener() {
+        addSwitch(L.t(this, "sw_stop"), Prefs.getStopHide(this), new BoolSetter() {
             @Override
-            public void onClick(View v) {
-                setRes(64);
+            public void set(boolean v) {
+                Prefs.setStopHide(MainActivity.this, v);
+                applyLive();
             }
         });
-        res128.setOnClickListener(new View.OnClickListener() {
+    }
+
+    private void addSwitch(String title, boolean value, final BoolSetter cb) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(Ui.cardBg());
+        row.setPadding(Ui.dp(12), Ui.dp(12), Ui.dp(12), Ui.dp(12));
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.topMargin = Ui.dp(8);
+        add(row);
+
+        View icon = new View(this);
+        icon.setBackground(Ui.oval(Ui.alpha(Ui.A3, 0x1A)));
+        ((GradientDrawable) icon.getBackground()).setStroke(Ui.dp(1), Ui.alpha(Ui.A3, 0x55));
+        row.addView(icon, new LinearLayout.LayoutParams(Ui.dp(24), Ui.dp(24)));
+
+        TextView tv = new TextView(this);
+        tv.setText(title);
+        tv.setTextSize(Ui.sp(13));
+        tv.setTextColor(Ui.TEXT);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.leftMargin = Ui.dp(12);
+        row.addView(tv, tlp);
+
+        final Switch sw = new Switch(this);
+        sw.setChecked(value);
+        if (Build.VERSION.SDK_INT >= 21) {
+            if (sw.getThumbDrawable() != null) sw.getThumbDrawable().setTint(Ui.A1);
+            if (sw.getTrackDrawable() != null) sw.getTrackDrawable().setTint(0x40FFFFFF);
+        }
+        row.addView(sw, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             @Override
-            public void onClick(View v) {
-                setRes(128);
+            public void onCheckedChanged(android.widget.CompoundButton b, boolean checked) {
+                cb.set(checked);
             }
         });
-        refreshResButtons();
-
-        // ---------- 状态 ----------
-        LinearLayout statusBox = card(root);
-        TextView statusTitle = new TextView(this);
-        statusTitle.setText(L.t(this, "status"));
-        statusTitle.setTextSize(12);
-        statusTitle.setTextColor(COLOR_TEXT_SUB);
-        statusBox.addView(statusTitle);
-
-        statusOverlay = makeStatusLine(statusBox);
-        statusNotif = makeStatusLine(statusBox);
-        statusBattery = makeStatusLine(statusBox);
-        statusSensor = makeStatusLine(statusBox);
-
-        // ---------- 开关 ----------
-        Button startBtn = makeFullButton(root, L.t(this, "start"));
-        startBtn.setBackgroundColor(COLOR_PRIMARY);
-        startBtn.setTextColor(Color.WHITE);
-        startBtn.setOnClickListener(new View.OnClickListener() {
+        row.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                startCue();
+                sw.toggle();
             }
         });
+    }
 
-        Button stopBtn = makeFullButton(root, L.t(this, "stop"));
-        stopBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Intent i = new Intent(MainActivity.this, OverlayService.class);
-                i.setAction(OverlayService.ACTION_STOP);
-                startService(i);
-                toast(L.t(MainActivity.this, "stopped"));
-                refreshStatus();
-            }
-        });
+    // ============================================================ 抽屉：状态
 
-        // 权限三连
-        LinearLayout permRow = new LinearLayout(this);
-        permRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams permLp = matchWrap();
-        permLp.topMargin = px(12);
-        root.addView(permRow, permLp);
-
-        Button permBtn = makeChoiceButton(permRow, L.t(this, "p_overlay"));
-        Button battBtn = makeChoiceButton(permRow, L.t(this, "p_battery"));
-        Button autoBtn = makeChoiceButton(permRow, L.t(this, "p_auto"));
-        permBtn.setOnClickListener(new View.OnClickListener() {
+    private void buildStatusDrawer(Ui.Drawer d) {
+        statusRows[0] = addStatus(L.t(this, "p_overlay"), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 openOverlayPermission();
             }
         });
-        battBtn.setOnClickListener(new View.OnClickListener() {
+        statusRows[1] = addStatus(L.t(this, "p_notif"), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},
+                            REQ_NOTIF);
+                }
+            }
+        });
+        statusRows[2] = addStatus(L.t(this, "p_battery"), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 requestIgnoreBattery();
             }
         });
-        autoBtn.setOnClickListener(new View.OnClickListener() {
+        statusRows[3] = addStatus(L.t(this, "sensor"), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 openAppDetails();
             }
         });
+        refreshStatus();
+    }
 
-        // ---------- 赞助（最底部、不显眼） ----------
-        TextView sponsor = new TextView(this);
-        sponsor.setText(L.t(this, "sponsor"));
-        sponsor.setTextSize(11);
-        sponsor.setTextColor(0xFF565C6B);
-        sponsor.setPadding(0, px(26), 0, px(6));
-        root.addView(sponsor, matchWrap());
-        sponsor.setOnClickListener(new View.OnClickListener() {
+    private Ui.StatusRow addStatus(String text, View.OnClickListener l) {
+        Ui.StatusRow row = new Ui.StatusRow(this, text, l);
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.topMargin = Ui.dp(8);
+        add(row);
+        return row;
+    }
+
+    // ============================================================ 抽屉：界面设置
+
+    private void buildUiDrawer(Ui.Drawer d) {
+        LinearLayout body = drawerBody();
+
+        // ---------------- 方案 ----------------
+        Ui.group(body, L.t(this, "g_preset"));
+        final Ui.SegBar presetSeg = Ui.optionRow(body, L.t(this, "preset"),
+                new String[]{L.t(this, "preset_0"), L.t(this, "preset_1"),
+                        L.t(this, "preset_2")},
+                Ui.dp(32), new Ui.OnSelect() {
+                    @Override
+                    public void onSelect(int index) {
+                        Prefs.applyPreset(MainActivity.this, index);
+                        retheme();
+                    }
+                });
+        int preset = Prefs.getPreset(this);
+        presetSeg.setSelected(preset < 0 ? -1 : preset);
+
+        Button reset = textButton(L.t(this, "reset"));
+        reset.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SPONSOR_URL)));
-                } catch (Exception e) {
-                    toast(SPONSOR_URL);
-                }
+                Prefs.resetUi(MainActivity.this);
+                retheme();
             }
         });
 
-        TextView feedback = new TextView(this);
-        feedback.setText(L.t(this, "feedback") + " · " + FEEDBACK_MAIL);
-        feedback.setTextSize(11);
-        feedback.setTextColor(0xFF565C6B);
-        feedback.setPadding(0, 0, 0, px(10));
-        root.addView(feedback, matchWrap());
-        feedback.setOnClickListener(new View.OnClickListener() {
+        // ---------------- 外观 ----------------
+        Ui.group(body, L.t(this, "g_surface"));
+        String[] matKeys = {"mat_frost", "mat_glass", "mat_solid", "mat_line", "mat_neon"};
+        LinearLayout mats = new LinearLayout(this);
+        mats.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams mlp = matchWrap();
+        mlp.topMargin = Ui.pad(10);
+        add(mats);
+        for (int i = 0; i < Ui.MAT_COUNT; i++) {
+            final int m = i;
+            Button b = new Button(this);
+            b.setText(L.t(this, matKeys[i]));
+            b.setAllCaps(false);
+            b.setTextSize(Ui.sp(10));
+            b.setTextColor(m == Ui.material ? Ui.TEXT : Ui.SUB);
+            b.setBackground(Ui.selectedSwatch(Ui.materialSwatch(m), m == Ui.material));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(52), 1f);
+            if (i > 0) lp.leftMargin = Ui.dp(5);
+            mats.addView(b, lp);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Prefs.markCustom(MainActivity.this);
+                    Prefs.setMaterial(MainActivity.this, m);
+                    retheme();
+                }
+            });
+        }
+
+        Ui.row(body, L.t(this, "accent"));
+        LinearLayout accents = new LinearLayout(this);
+        accents.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams alp = matchWrap();
+        alp.topMargin = Ui.pad(10);
+        add(accents);
+        for (int i = 0; i < Ui.THEMES.length; i++) {
+            final int idx = i;
+            Button b = new Button(this);
+            b.setAllCaps(false);
+            b.setBackground(Ui.selectedSwatch(Ui.accentSwatch(idx), idx == Ui.accent));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(38), 1f);
+            if (i > 0) lp.leftMargin = Ui.dp(8);
+            accents.addView(b, lp);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Prefs.markCustom(MainActivity.this);
+                    Prefs.setAccent(MainActivity.this, idx);
+                    retheme();
+                }
+            });
+        }
+
+        final Ui.SegBar radiusSeg = Ui.optionRow(body, L.t(this, "corner"),
+                new String[]{"S", "M", "L"}, Ui.dp(32), new Ui.OnSelect() {
+                    @Override
+                    public void onSelect(int index) {
+                        Prefs.markCustom(MainActivity.this);
+                        Prefs.setRadius(MainActivity.this, index);
+                        retheme();
+                    }
+                });
+        radiusSeg.setSelected(Ui.radius);
+
+        drawerSwitch("glow", Ui.glow, new BoolSetter() {
+            @Override
+            public void set(boolean v) {
+                Prefs.markCustom(MainActivity.this);
+                Prefs.setGlow(MainActivity.this, v);
+                retheme();
+            }
+        });
+        drawerSwitch("rule", Ui.rule, new BoolSetter() {
+            @Override
+            public void set(boolean v) {
+                Prefs.markCustom(MainActivity.this);
+                Prefs.setRule(MainActivity.this, v);
+                retheme();
+            }
+        });
+
+        // ---------------- 背景 ----------------
+        Ui.group(body, L.t(this, "g_backdrop"));
+        drawerSwitch("aurora", Ui.aurora, new BoolSetter() {
+            @Override
+            public void set(boolean v) {
+                Prefs.markCustom(MainActivity.this);
+                Prefs.setAurora(MainActivity.this, v);
+                retheme();
+            }
+        });
+        final Ui.SegBar levelSeg = Ui.optionRow(body, L.t(this, "level"),
+                new String[]{"S", "M", "L"}, Ui.dp(32), new Ui.OnSelect() {
+                    @Override
+                    public void onSelect(int index) {
+                        Prefs.markCustom(MainActivity.this);
+                        Prefs.setAuroraLevel(MainActivity.this, index);
+                        retheme();
+                    }
+                });
+        levelSeg.setSelected(Ui.auroraLevel);
+        drawerSwitch("grid", Ui.grid, new BoolSetter() {
+            @Override
+            public void set(boolean v) {
+                Prefs.markCustom(MainActivity.this);
+                Prefs.setGrid(MainActivity.this, v);
+                retheme();
+            }
+        });
+
+        // ---------------- 布局 ----------------
+        Ui.group(body, L.t(this, "g_layout"));
+        final Ui.SegBar densitySeg = Ui.optionRow(body, L.t(this, "density"),
+                new String[]{"S", "M", "L"}, Ui.dp(32), new Ui.OnSelect() {
+                    @Override
+                    public void onSelect(int index) {
+                        Prefs.markCustom(MainActivity.this);
+                        Prefs.setDensity(MainActivity.this, index);
+                        retheme();
+                    }
+                });
+        densitySeg.setSelected(Ui.density);
+
+        final Ui.SegBar fontSeg = Ui.optionRow(body, L.t(this, "font"),
+                new String[]{"S", "M", "L"}, Ui.dp(32), new Ui.OnSelect() {
+                    @Override
+                    public void onSelect(int index) {
+                        Prefs.markCustom(MainActivity.this);
+                        Prefs.setFont(MainActivity.this, index);
+                        retheme();
+                    }
+                });
+        fontSeg.setSelected(Ui.font);
+
+        final Ui.SegBar widthSeg = Ui.optionRow(body, L.t(this, "width"),
+                new String[]{L.t(this, "w_normal"), L.t(this, "w_wide")},
+                Ui.dp(32), new Ui.OnSelect() {
+                    @Override
+                    public void onSelect(int index) {
+                        Prefs.markCustom(MainActivity.this);
+                        Prefs.setDrawerWidth(MainActivity.this, index);
+                        retheme();
+                    }
+                });
+        widthSeg.setSelected(Ui.drawerW);
+
+        drawerSwitch("anim", Ui.anim, new BoolSetter() {
+            @Override
+            public void set(boolean v) {
+                Prefs.markCustom(MainActivity.this);
+                Prefs.setAnim(MainActivity.this, v);
+                retheme();
+            }
+        });
+
+        // ---------------- 语言 ----------------
+        Ui.group(body, L.t(this, "g_lang"));
+        final int[] values = {L.ZH, L.EN, L.JA, L.KO};
+        final Ui.SegBar langSeg = Ui.optionRow(body, L.t(this, "language"),
+                new String[]{"中文", "EN", "日本語", "한국어"}, Ui.dp(32),
+                new Ui.OnSelect() {
+                    @Override
+                    public void onSelect(int index) {
+                        Prefs.setLang(MainActivity.this, values[index]);
+                        recreate();
+                    }
+                });
+        langSeg.setSelected(Prefs.getLang(this));
+
+        // ---------------- 底部 ----------------
+        LinearLayout links = new LinearLayout(this);
+        links.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams llp = matchWrap();
+        llp.topMargin = Ui.pad(24);
+        add(links);
+        addFooterLink(links, L.t(this, "sponsor"), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openSponsor();
+            }
+        });
+        addFooterLink(links, L.t(this, "feedback"), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 try {
-                    Intent m = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + FEEDBACK_MAIL));
+                    Intent m = new Intent(Intent.ACTION_SENDTO,
+                            Uri.parse("mailto:" + FEEDBACK_MAIL));
                     m.putExtra(Intent.EXTRA_SUBJECT, "Equili feedback");
                     startActivity(m);
                 } catch (Exception e) {
@@ -452,12 +820,83 @@ public class MainActivity extends Activity implements SensorEventListener {
                 }
             }
         });
-
-        setContentView(scroll);
-        refreshStatus();
     }
 
-    // ---------------- 图片选择 ----------------
+    /** 抽屉内开关行：短标签 + Switch，整行可点按 */
+    private void drawerSwitch(String key, boolean value, final BoolSetter cb) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(Ui.cardBg());
+        row.setPadding(Ui.pad(12), Ui.pad(11), Ui.pad(12), Ui.pad(11));
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.topMargin = Ui.pad(8);
+        add(row);
+
+        TextView tv = new TextView(this);
+        tv.setText(L.t(this, key));
+        tv.setTextSize(Ui.sp(13));
+        tv.setTextColor(Ui.TEXT);
+        row.addView(tv, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final Switch sw = new Switch(this);
+        sw.setChecked(value);
+        if (Build.VERSION.SDK_INT >= 21) {
+            if (sw.getThumbDrawable() != null) sw.getThumbDrawable().setTint(Ui.A1);
+            if (sw.getTrackDrawable() != null) sw.getTrackDrawable().setTint(0x40FFFFFF);
+        }
+        row.addView(sw, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton b, boolean checked) {
+                cb.set(checked);
+            }
+        });
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sw.toggle();
+            }
+        });
+    }
+
+    private void addFooterLink(LinearLayout row, String text, View.OnClickListener l) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(12);
+        tv.setGravity(Gravity.CENTER);
+        tv.setTextColor(Ui.SUB);
+        tv.setBackground(Ui.cardBg());
+        tv.setPadding(Ui.dp(10), Ui.dp(10), Ui.dp(10), Ui.dp(10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (row.getChildCount() > 0) lp.leftMargin = Ui.dp(8);
+        row.addView(tv, lp);
+        tv.setOnClickListener(l);
+    }
+
+    private void openSponsor() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SPONSOR_URL)));
+        } catch (Exception e) {
+            toast(SPONSOR_URL);
+        }
+    }
+
+    // ============================================================ 抽屉：帮助
+
+    private void buildHelpDrawer(Ui.Drawer d) {
+        TextView tv = new TextView(this);
+        tv.setText(L.t(this, "help_body"));
+        tv.setTextSize(Ui.sp(13));
+        tv.setTextColor(0xFFD6DAE4);
+        tv.setLineSpacing(Ui.dp(5), 1f);
+        add(tv);
+    }
+
+    // ============================================================ 图片选择
 
     private File imgDir() {
         File dir = new File(getFilesDir(), "dots");
@@ -469,128 +908,41 @@ public class MainActivity extends Activity implements SensorEventListener {
         File[] fs = imgDir().listFiles();
         List<File> out = new ArrayList<File>();
         if (fs == null) return out;
-        Arrays.sort(fs);
         for (File f : fs) {
             String n = f.getName().toLowerCase();
-            if (n.endsWith(".gif") || n.endsWith(".png") || n.endsWith(".jpg")
+            if (n.endsWith(".png") || n.endsWith(".gif") || n.endsWith(".jpg")
                     || n.endsWith(".jpeg") || n.endsWith(".webp")) {
                 out.add(f);
             }
         }
+        java.util.Collections.sort(out, new java.util.Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                return a.getName().compareTo(b.getName());
+            }
+        });
         return out;
     }
 
-    /** 抽屉式图片库：点选用、长按删、底部添加 */
     private void showImagePicker() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(px(16), px(10), px(16), px(6));
+        box.setBackground(Ui.cardBg());
+        box.setPadding(Ui.dp(16), Ui.dp(10), Ui.dp(16), Ui.dp(10));
 
-        TextView hint = new TextView(this);
-        hint.setText(L.t(this, "del_hint"));
-        hint.setTextSize(11);
-        hint.setTextColor(COLOR_TEXT_SUB);
-        box.addView(hint);
-
-        final List<File> files = imageFiles();
-        String cur = Prefs.getImg(this);
-
-        if (files.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText(L.t(this, "empty"));
-            empty.setTextSize(13);
-            empty.setTextColor(COLOR_TEXT_SUB);
-            empty.setPadding(0, px(14), 0, px(14));
-            box.addView(empty);
-        }
-
-        ScrollView sv = new ScrollView(this);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        sv.addView(list);
-        box.addView(sv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, px(240)));
-
-        for (int i = 0; i < files.size(); i++) {
-            final File f = files.get(i);
-            final boolean active = f.getAbsolutePath().equals(cur);
-
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            GradientDrawable rbg = new GradientDrawable();
-            rbg.setColor(active ? 0xFF23304D : 0xFF1B1E26);
-            rbg.setCornerRadius(px(10));
-            row.setBackground(rbg);
-            row.setPadding(px(10), px(8), px(10), px(8));
-            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rowLp.topMargin = px(6);
-            list.addView(row, rowLp);
-
-            ImageView thumb = new ImageView(this);
-            Bitmap bmp = decodeThumb(f);
-            if (bmp != null) thumb.setImageBitmap(bmp);
-            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(px(44), px(44));
-            tLp.rightMargin = px(12);
-            row.addView(thumb, tLp);
-
-            TextView name = new TextView(this);
-            String nm = f.getName();
-            name.setText(nm.length() > 26 ? nm.substring(0, 26) : nm);
-            name.setTextSize(12);
-            name.setTextColor(active ? COLOR_TEXT : COLOR_TEXT_SUB);
-            row.addView(name, new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            row.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    Prefs.setImg(MainActivity.this, f.getAbsolutePath());
-                    applyLive();
-                    if (picker != null) picker.dismiss();
-                }
-            });
-            row.setOnLongClickListener(new View.OnLongClickListener() {
-                @Override
-                public boolean onLongClick(View v) {
-                    boolean wasActive = f.getAbsolutePath().equals(Prefs.getImg(MainActivity.this));
-                    if (f.delete()) {
-                        if (wasActive) Prefs.setImg(MainActivity.this, "");
-                        toast(L.t(MainActivity.this, "img_deleted"));
-                        applyLive();
-                        if (picker != null) picker.dismiss();
-                        showImagePicker();
-                    }
-                    return true;
-                }
-            });
-        }
-
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams brLp = matchWrap();
-        brLp.topMargin = px(10);
-        box.addView(btnRow, brLp);
-
-        Button addBtn = makeChoiceButton(btnRow, L.t(this, "add"));
+        Button addBtn = textButtonInto(box, L.t(this, "add"));
         addBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (picker != null) picker.dismiss();
-                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
+                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
                 i.setType("image/*");
-                try {
-                    startActivityForResult(i, REQ_PICK);
-                } catch (Exception e) {
-                    toast(L.t(MainActivity.this, "img_bad"));
-                }
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                startActivityForResult(i, REQ_PICK);
             }
         });
 
-        Button dotBtn = makeChoiceButton(btnRow, L.t(this, "reset_img"));
-        dotBtn.setOnClickListener(new View.OnClickListener() {
+        Button reset = textButtonInto(box, L.t(this, "reset_img"));
+        reset.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 Prefs.setImg(MainActivity.this, "");
@@ -599,12 +951,78 @@ public class MainActivity extends Activity implements SensorEventListener {
             }
         });
 
+        final List<File> files = imageFiles();
+        if (files.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText(L.t(this, "empty"));
+            empty.setTextColor(Ui.SUB);
+            empty.setTextSize(13);
+            empty.setPadding(0, Ui.dp(10), 0, Ui.dp(6));
+            box.addView(empty);
+        } else {
+            TextView hint = new TextView(this);
+            hint.setText(L.t(this, "del_hint"));
+            hint.setTextColor(Ui.MUTED);
+            hint.setTextSize(11);
+            hint.setPadding(0, Ui.dp(8), 0, Ui.dp(4));
+            box.addView(hint);
+
+            for (final File f : files) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackground(Ui.cardBg());
+                row.setPadding(Ui.dp(8), Ui.dp(6), Ui.dp(8), Ui.dp(6));
+                LinearLayout.LayoutParams rlp = matchWrap();
+                rlp.topMargin = Ui.dp(6);
+                box.addView(row, rlp);
+
+                android.widget.ImageView thumb = new android.widget.ImageView(this);
+                Bitmap bmp = decodeThumb(f);
+                if (bmp != null) thumb.setImageBitmap(bmp);
+                thumb.setBackgroundColor(Ui.INNER);
+                row.addView(thumb, new LinearLayout.LayoutParams(Ui.dp(38), Ui.dp(38)));
+
+                TextView name = new TextView(this);
+                name.setText(f.getName());
+                name.setTextSize(12);
+                name.setTextColor(Ui.TEXT);
+                name.setPadding(Ui.dp(10), 0, 0, 0);
+                row.addView(name, new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        Prefs.setImg(MainActivity.this, f.getAbsolutePath());
+                        applyLive();
+                        if (picker != null) picker.dismiss();
+                    }
+                });
+                row.setOnLongClickListener(new View.OnLongClickListener() {
+                    @Override
+                    public boolean onLongClick(View v) {
+                        if (f.delete()) {
+                            Prefs.setImg(MainActivity.this, "");
+                            applyLive();
+                            toast(L.t(MainActivity.this, "img_deleted"));
+                            if (picker != null) picker.dismiss();
+                        }
+                        return true;
+                    }
+                });
+            }
+        }
+
         picker = new AlertDialog.Builder(this)
                 .setTitle(L.t(this, "icon"))
                 .setView(box)
                 .setNegativeButton("×", null)
                 .create();
         picker.show();
+        if (picker.getWindow() != null) {
+            picker.getWindow().setBackgroundDrawable(Ui.cardBg());
+        }
     }
 
     private Bitmap decodeThumb(File f) {
@@ -665,33 +1083,14 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
     }
 
-    private void setRes(int r) {
-        Prefs.setImgRes(this, r);
-        refreshResButtons();
-        applyLive();
+    // ============================================================ 控件工厂
+
+    private interface IntSetter {
+        void set(int v);
     }
 
-    private void refreshResButtons() {
-        int cur = Prefs.getImgRes(this);
-        if (res32 != null) paintChoiceButton(res32, cur == 32);
-        if (res64 != null) paintChoiceButton(res64, cur == 64);
-        if (res128 != null) paintChoiceButton(res128, cur == 128);
-    }
-
-    // ---------------- 帮助 ----------------
-
-    private void showHelp() {
-        new AlertDialog.Builder(this)
-                .setTitle(L.t(this, "help"))
-                .setMessage(L.t(this, "help_body"))
-                .setPositiveButton("OK", null)
-                .show();
-    }
-
-    // ---------------- 控件工厂 ----------------
-
-    private interface OnIntChange {
-        void onChanged(int v);
+    private interface BoolSetter {
+        void set(boolean v);
     }
 
     private LinearLayout.LayoutParams matchWrap() {
@@ -699,41 +1098,46 @@ public class MainActivity extends Activity implements SensorEventListener {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
-    private LinearLayout card(LinearLayout root) {
-        LinearLayout c = new LinearLayout(this);
-        c.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(COLOR_CARD);
-        bg.setCornerRadius(px(14));
-        c.setBackground(bg);
-        c.setPadding(px(14), px(10), px(14), px(10));
-        LinearLayout.LayoutParams lp = matchWrap();
-        lp.topMargin = px(14);
-        root.addView(c, lp);
-        return c;
-    }
+    /** 标签 + 数值胶囊 + 渐变滑条，滑条直接加进当前抽屉内容 */
+    private void slider(String key, final int min, int max, int cur,
+                        final String fmt, final IntSetter cb, final float unit) {
+        LinearLayout body = drawerBody();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rlp = Ui.rowLp();
+        body.addView(row, rlp);
 
-    private TextView addSliderLabel(LinearLayout parent, String name) {
-        TextView tv = new TextView(this);
-        tv.setTextSize(13);
-        tv.setTextColor(COLOR_TEXT);
-        tv.setText(name);
-        tv.setPadding(0, px(8), 0, px(2));
-        parent.addView(tv);
-        return tv;
-    }
+        TextView name = new TextView(this);
+        name.setText(L.t(this, key));
+        name.setTextSize(Ui.sp(13));
+        name.setTextColor(Ui.TEXT);
+        row.addView(name, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-    private void addSlider(LinearLayout parent, final int min, int max, int cur, final OnIntChange cb) {
+        final TextView value = new TextView(this);
+        value.setTextSize(Ui.sp(11));
+        value.setTextColor(Ui.A3);
+        value.setBackground(Ui.valuePill());
+        value.setPadding(Ui.dp(9), Ui.dp(4), Ui.dp(9), Ui.dp(4));
+        value.setText(String.format(Locale.US, fmt, Math.round(cur * unit)));
+        row.addView(value);
+
         SeekBar bar = new SeekBar(this);
         bar.setMax(max - min);
         bar.setProgress(Math.max(0, Math.min(max - min, cur - min)));
-        bar.setPadding(0, px(2), 0, px(2));
-        parent.addView(bar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, px(34)));
+        bar.setProgressDrawable(Ui.seekTrack());
+        bar.setThumb(Ui.seekThumb());
+        bar.setPadding(Ui.dp(7), Ui.dp(4), Ui.dp(7), Ui.dp(4));
+        LinearLayout.LayoutParams blp = matchWrap();
+        blp.topMargin = Ui.dp(8);
+        body.addView(bar, blp);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
-                cb.onChanged(progress + min);
+                int v = progress + min;
+                value.setText(String.format(Locale.US, fmt, Math.round(v * unit)));
+                cb.set(v);
             }
 
             @Override
@@ -746,121 +1150,32 @@ public class MainActivity extends Activity implements SensorEventListener {
         });
     }
 
-    private Button makeChoiceButton(LinearLayout row, String text) {
+    private Button textButton(String text) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextSize(12);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, px(40), 1f);
-        lp.rightMargin = px(6);
-        row.addView(b, lp);
-        paintChoiceButton(b, false);
+        b.setTextSize(Ui.sp(13));
+        b.setTextColor(Ui.TEXT);
+        b.setBackground(Ui.cardBg());
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.topMargin = Ui.pad(14);
+        lp.height = Ui.dp(42);
+        add(b);
         return b;
     }
 
-    private Button smallButton(LinearLayout row, String text) {
+    private Button textButtonInto(LinearLayout parent, String text) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextSize(12);
-        row.addView(b, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, px(38)));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(px(10));
-        bg.setColor(0xFF1C1F28);
-        b.setBackground(bg);
-        b.setTextColor(COLOR_TEXT_SUB);
-        return b;
-    }
-
-    private Button makeFullButton(LinearLayout parent, String text) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setTextSize(14);
-        b.setBackgroundColor(0xFF1C1F28);
-        b.setTextColor(0xFFD5D9E4);
+        b.setTextSize(13);
+        b.setTextColor(Ui.TEXT);
+        b.setBackground(Ui.cardBg());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, px(46));
-        lp.topMargin = px(8);
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(42));
+        lp.topMargin = Ui.dp(10);
         parent.addView(b, lp);
         return b;
-    }
-
-    private Button makeModeButton(LinearLayout row, String text, final int modeValue) {
-        final Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setTextSize(12);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, px(42), 1f);
-        lp.rightMargin = px(6);
-        row.addView(b, lp);
-        b.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Prefs.setMode(MainActivity.this, modeValue);
-                if (modeTitleView != null) {
-                    modeTitleView.setText(L.t(MainActivity.this, "mode") + " · " + modeName(modeValue));
-                }
-                refreshModeButtons();
-                applyLive();
-            }
-        });
-        return b;
-    }
-
-    private String modeName(int mode) {
-        switch (mode) {
-            case Prefs.MODE_EDGE: return L.t(this, "m_edge");
-            case Prefs.MODE_FOLLOW: return L.t(this, "m_follow");
-            case Prefs.MODE_TRAIL: return L.t(this, "m_trail");
-            case Prefs.MODE_SPREAD: return L.t(this, "m_spread");
-            case Prefs.MODE_VMC: return L.t(this, "m_vmc");
-            default: return L.t(this, "m_copy");
-        }
-    }
-
-    private void refreshModeButtons() {
-        int cur = Prefs.getMode(this);
-        for (int i = 0; i < MODE_VALUES.length && i < modeButtons.length; i++) {
-            if (modeButtons[i] == null) continue;
-            paintChoiceButton(modeButtons[i], cur == MODE_VALUES[i]);
-        }
-    }
-
-    private void refreshStyleButtons() {
-        int cur = Prefs.getStyle(this);
-        if (styleDual != null) paintChoiceButton(styleDual, cur == Prefs.STYLE_DUAL);
-        if (styleWhite != null) paintChoiceButton(styleWhite, cur == Prefs.STYLE_WHITE);
-        if (styleBlack != null) paintChoiceButton(styleBlack, cur == Prefs.STYLE_BLACK);
-    }
-
-    private void refreshSensButtons() {
-        boolean smooth = Prefs.getSmooth(this);
-        if (sensSmooth != null) paintChoiceButton(sensSmooth, smooth);
-        if (sensFast != null) paintChoiceButton(sensFast, !smooth);
-    }
-
-    private void paintChoiceButton(Button b, boolean active) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(px(10));
-        bg.setColor(active ? COLOR_PRIMARY : 0xFF1C1F28);
-        bg.setStroke(px(1), active ? COLOR_PRIMARY : 0xFF2A2F3A);
-        b.setBackground(bg);
-        b.setTextColor(active ? Color.WHITE : COLOR_TEXT_SUB);
-    }
-
-    private TextView makeStatusLine(LinearLayout parent) {
-        TextView tv = new TextView(this);
-        tv.setTextSize(12);
-        tv.setTextColor(COLOR_TEXT);
-        tv.setPadding(0, px(4), 0, px(4));
-        parent.addView(tv);
-        return tv;
-    }
-
-    private int px(int dp) {
-        return (int) (dp * d);
     }
 
     private void toast(String s) {
@@ -869,77 +1184,19 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private void applyLive() {
         if (preview != null) preview.loadSettings();
-        Intent i = new Intent(this, OverlayService.class);
-        i.setAction(OverlayService.ACTION_REFRESH);
-        startService(i);
+        if (isRunning()) {
+            Intent i = new Intent(this, OverlayService.class);
+            i.setAction(OverlayService.ACTION_REFRESH);
+            startService(i);
+        }
     }
 
-    // ---------------- 生命周期 ----------------
+    // ============================================================ 生命周期
 
     @Override
     protected void onResume() {
         super.onResume();
-        refreshStatus();
-        if (preview != null) preview.loadSettings();
-        startSensorProbe();
-    }
-
-    private void startSensorProbe() {
-        if (sensorManager == null) {
-            sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
-        }
-        if (sensorManager == null) {
-            statusSensor.setText("✘ " + L.t(this, "accel"));
-            statusSensor.setTextColor(COLOR_BAD);
-            return;
-        }
-        Sensor s = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
-        if (s == null) s = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
-        if (s == null) {
-            statusSensor.setText("✘ " + L.t(this, "accel"));
-            statusSensor.setTextColor(COLOR_BAD);
-            return;
-        }
-        gravInit = false;
-        sensorTs = 0;
-        sensorManager.registerListener(this, s, SensorManager.SENSOR_DELAY_GAME);
-    }
-
-    @Override
-    public void onSensorChanged(SensorEvent event) {
-        long now = event.timestamp;
-        float dt = sensorTs == 0 ? 0.02f : (now - sensorTs) / 1e9f;
-        sensorTs = now;
-        if (dt <= 0.0005f || dt > 0.2f) dt = 0.02f;
-
-        float vx, vy;
-        if (event.sensor.getType() == Sensor.TYPE_LINEAR_ACCELERATION) {
-            vx = event.values[0];
-            vy = event.values[1];
-        } else {
-            if (!gravInit) {
-                grav[0] = event.values[0];
-                grav[1] = event.values[1];
-                grav[2] = event.values[2];
-                gravInit = true;
-            }
-            float a = (float) (1.0 - Math.exp(-dt / 0.7f));
-            grav[0] += (event.values[0] - grav[0]) * a;
-            grav[1] += (event.values[1] - grav[1]) * a;
-            grav[2] += (event.values[2] - grav[2]) * a;
-            vx = event.values[0] - grav[0];
-            vy = event.values[1] - grav[1];
-        }
-        float mag = (float) Math.hypot(vx, -vy);
-        int pct = (int) (Math.min(1f, mag / 0.5f) * 100f);
-        if (statusSensor != null) {
-            statusSensor.setText(String.format("%s · %.2f · %d%%", L.t(this, "accel"), mag, pct));
-            statusSensor.setTextColor(pct > 8 ? COLOR_OK : COLOR_TEXT_SUB);
-        }
-    }
-
-    @Override
-    public void onAccuracyChanged(Sensor sensor, int accuracy) {
+        refreshAll();
     }
 
     @Override
@@ -948,27 +1205,50 @@ public class MainActivity extends Activity implements SensorEventListener {
         if (sensorManager != null) sensorManager.unregisterListener(this);
     }
 
-    private void refreshStatus() {
-        boolean overlayOk = Settings.canDrawOverlays(this);
-        statusOverlay.setText((overlayOk ? "✔ " : "✘ ") + L.t(this, "p_overlay"));
-        statusOverlay.setTextColor(overlayOk ? COLOR_OK : COLOR_BAD);
+    @Override
+    public void onBackPressed() {
+        if (drawer != null && drawer.isOpen()) {
+            drawer.dismiss();
+            return;
+        }
+        super.onBackPressed();
+    }
 
+    private void refreshAll() {
+        updatePrimary();
+        refreshStatus();
+        if (preview != null) preview.loadSettings();
+    }
+
+    private void refreshStatus() {
+        boolean overlayOk = canOverlay();
         boolean notifOk = true;
         if (Build.VERSION.SDK_INT >= 33) {
             notifOk = checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                     == PackageManager.PERMISSION_GRANTED;
         }
-        statusNotif.setText((notifOk ? "✔ " : "✘ ") + L.t(this, "p_notif"));
-        statusNotif.setTextColor(notifOk ? COLOR_OK : COLOR_WARN);
-
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         boolean batteryOk = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
-        statusBattery.setText((batteryOk ? "✔ " : "✘ ") + L.t(this, "p_battery"));
-        statusBattery.setTextColor(batteryOk ? COLOR_OK : COLOR_WARN);
+        boolean hasSensor = false;
+        SensorManager sm = (SensorManager) getSystemService(SENSOR_SERVICE);
+        if (sm != null) {
+            hasSensor = sm.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION) != null
+                    || sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null;
+        }
+        if (statusRows[0] != null) statusRows[0].apply(overlayOk, true);
+        if (statusRows[1] != null) statusRows[1].apply(notifOk, false);
+        if (statusRows[2] != null) statusRows[2].apply(batteryOk, false);
+        if (statusRows[3] != null) statusRows[3].apply(hasSensor, false);
+    }
+
+    /** API 21/22 没有 canDrawOverlays，那时悬浮窗由安装时权限保证 */
+    private boolean canOverlay() {
+        if (Build.VERSION.SDK_INT >= 23) return Settings.canDrawOverlays(this);
+        return true;
     }
 
     private void startCue() {
-        if (!Settings.canDrawOverlays(this)) {
+        if (!canOverlay()) {
             toast(L.t(this, "need_overlay"));
             openOverlayPermission();
             return;
@@ -976,7 +1256,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         if (Build.VERSION.SDK_INT >= 33) {
             if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},
+                        REQ_NOTIF);
             }
         }
         Intent i = new Intent(this, OverlayService.class);
@@ -987,6 +1268,12 @@ public class MainActivity extends Activity implements SensorEventListener {
             startService(i);
         }
         toast(L.t(this, "started"));
+        primaryBtn.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                updatePrimary();
+            }
+        }, 500);
         moveTaskToBack(true);
     }
 
@@ -1028,5 +1315,14 @@ public class MainActivity extends Activity implements SensorEventListener {
         } catch (Exception e) {
             toast("—");
         }
+    }
+
+    @Override
+    public void onSensorChanged(SensorEvent event) {
+        // 面板不做信号处理，全部交给悬浮层的 MotionGate
+    }
+
+    @Override
+    public void onAccuracyChanged(Sensor sensor, int accuracy) {
     }
 }

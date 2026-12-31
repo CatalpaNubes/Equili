@@ -4,7 +4,7 @@
 > Keep the screen's motion in sync with your body, and let the car sickness fade.
 
 [![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B-3DDC84?logo=android&logoColor=white)]()
-[![Version](https://img.shields.io/badge/Version-1.0-2F6BFF)]()
+[![Version](https://img.shields.io/badge/Version-1.2-2F6BFF)]()
 [![Language](https://img.shields.io/badge/i18n-中文%20%7C%20EN%20%7C%20日本語%20%7C%20한국어-orange)]()
 [![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
@@ -29,11 +29,15 @@ Equili 在屏幕上铺一层悬浮圆点，让它们跟着车体加速度反向�
   - 拖尾粒子 —— 移动时留下一串衰减短拖尾
   - 扩散波纹 —— 一次加速结束后向四周炸开
   - 边缘流动 —— 点贴四边沿轨道滑动（Vehicle Motion Cues 风格）
+- **Aurora UI 抽屉式面板**：主界面只留实时预览 + 主开关，模式 / 外观 / 智能 / 状态 / 界面 / 帮助 收进六个右侧抽屉
+- **界面自定义**：三套方案预设（磨砂 / 霓虹 / 素净），5 种材质、4 套强调色、圆角 / 密度 / 字号 / 抽屉宽度 / 动效，极光背景与网格可调
 - **自定义图标**：支持导入正方形 **GIF 动图** / PNG / JPG / WebP，替换掉默认圆点
 - **图标分辨率**：32 / 64 / 128 px 三档，小尺寸省电、大尺寸清晰
 - **多语言**：中文、English、日本語、한국어，切换即时生效
 - **参数可调**：数量、大小、不透明度、飞出距离、配色（描边/纯白/纯黑）
 - **响应速度**：强平滑（稳）/ 灵敏（反应快、采样率最高档）
+- **手腕翻动 & 手抖过滤（MotionGate）**：One Euro 滤波 + 陀螺仪角速度闸门，翻腕时圆点定住不动；无陀螺仪时用重力方向估转角
+- **停车自动隐藏**：1 秒滑窗的加速度标准差与角速度能量判断停稳，停稳后圆点淡出，起步立即淡入
 - **实时加速度读数**：直接看到传感器有没有出数，方便排查"没反应"
 - **内置帮助**：当前语言的操作步骤
 - **深色背景适配**：描边模式白点套黑环，白底页面也能看见
@@ -72,7 +76,7 @@ export JAVA_HOME=/path/to/jdk-17
 export ANDROID_SDK_ROOT=/path/to/android-sdk
 
 bash build.sh
-# 产物：Equili_1.0.apk
+# 产物：Equili_1.2.apk
 ```
 
 脚本会自动探测 JDK 和 SDK，版本号从 `AndroidManifest.xml` 读取。
@@ -90,14 +94,17 @@ Equili/
 ├── AndroidManifest.xml            清单（包名 com.motioncue.dots）
 ├── build.sh                       命令行构建脚本（aapt2 → javac → d8 → apksigner）
 ├── res/values/strings.xml         应用名
+├── ui_preview.png                 界面示意（非真机截图）
 ├── src/com/motioncue/dots/
-│   ├── MainActivity.java          控制面板（多语言 / 图标库 / 帮助 / 赞助 / 反馈）
+│   ├── MainActivity.java          控制面板（主界面 + 六个抽屉）
+│   ├── Ui.java                    视觉系统：材质 / 主题 / 抽屉 / 渐变 / 分段控件
 │   ├── CueView.java               核心绘制：6 种模式 + GIF/图片图标
-│   ├── OverlayService.java        前台服务 + 悬浮窗 + 传感器采样
+│   ├── OverlayService.java        前台服务 + 悬浮窗 + 传感器采样 + MotionGate
 │   ├── PreviewView.java           面板内真实效果预览
+│   ├── MotionGate.java            手腕抖动过滤 + 车辆停止判断
 │   ├── Prefs.java                 参数存储
 │   └── L.java                     中/英/日/韩 文案表
-└── release/Equili_1.0.apk         已签名安装包
+└── （构建产物 Equili_1.2.apk 不入库，见 Releases）
 ```
 
 ## 技术说明
@@ -105,8 +112,9 @@ Equili/
 <details>
 <summary><b>展开实现细节</b></summary>
 
-- **传感器**：优先 `TYPE_LINEAR_ACCELERATION`（系统已去重力）；无此传感器时用加速度计减去 0.7s 慢速重力估计，手机倾斜放置不会持续偏一边。
-- **滤波**：加速度 80ms 低通（灵敏模式 24ms），位移用 `tanh` 软饱和，靠边不卡死。
+- **传感器**：始终挂载原始加速度（负责去重力 + 判转动），按需再挂线性加速度与陀螺仪。
+- **手腕过滤（MotionGate）**：One Euro 滤波，慢速时截止频率 0.85 Hz 压抖动，速度上来后抬高截止频率；陀螺仪角速度闸门 |ω| < 0.55 rad/s 全通、0.55~1.9 之间 smoothstep 压、≥ 1.9 全关，瞬时 ≥ 2.2 直接硬封。判定在转时圆点位置定住。
+- **停车判断**：1 秒滑窗（64 帧环形缓冲）看三轴加速度标准差 max(σx,σy,σz) 与角速度能量 mean|ω|。进入静止 σ < 0.13 且 mean|ω| < 0.075 连续 1.2 秒；退出 σ ≥ 0.26 或 mean|ω| ≥ 0.14 立即退出。
 - **动图解码**：Android 9+ 用 `ImageDecoder` + `AnimatedImageDrawable` 播放 GIF/WebP；低版本回退 `Movie`；静态图 `BitmapFactory`。
 - **省电**：静止时彻底停帧，只在有位移或动图播放时请求下一帧。
 - **悬浮窗**：`TYPE_APPLICATION_OVERLAY`，`FLAG_NOT_TOUCHABLE` 不拦截触摸。

@@ -42,11 +42,19 @@ public class OverlayService extends Service implements SensorEventListener {
     private SensorManager sensorManager;
     private Sensor accelSensor;
     private Sensor linearSensor;
+    private Sensor gyroSensor;
     private boolean hasLinear = false;
+    private boolean hasGyro = false;
 
     private boolean smoothInit = false;
     private final float[] gravity = new float[3];
     private long lastTs = 0;
+
+    /** 手腕抖动过滤 + 车辆停止判断都在这一个闸门里 */
+    private final MotionGate gate = new MotionGate();
+    /** 陀螺仪最近一次读数（rad/s），赶不上加速度帧时直接用缓存 */
+    private final float[] gyro = new float[3];
+    private boolean stopHiddenNotified = false;
 
     @Override
     public void onCreate() {
@@ -58,7 +66,9 @@ public class OverlayService extends Service implements SensorEventListener {
         if (sensorManager != null) {
             linearSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
             accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
             hasLinear = linearSensor != null;
+            hasGyro = gyroSensor != null;
         }
     }
 
@@ -158,23 +168,47 @@ public class OverlayService extends Service implements SensorEventListener {
         }
     }
 
+    /** 原始加速度（含重力）最近一帧，用于重力方向变化率 */
+    private final float[] raw = new float[3];
+    /** 线性加速度（已去重力）最近一帧，没有该传感器时不用 */
+    private final float[] lin = new float[3];
+    private boolean haveRaw;
+    private boolean haveLin;
+    /** 每帧读 SharedPreferences 会拖慢传感器回调，改成开始时取一次 */
+    private boolean wristOn = true;
+    private boolean stopOn = true;
+
     private void startSensor() {
         if (sensorManager == null) {
             if (cueView != null) cueView.setNoSensor(true);
             return;
         }
-        Sensor s = hasLinear ? linearSensor : accelSensor;
-        if (s == null) {
+        // 原始加速度必须挂：它同时负责「去重力」和「翻腕判据」两件事
+        if (accelSensor == null) {
             if (cueView != null) cueView.setNoSensor(true);
             return;
         }
         lastTs = 0;
         smoothInit = false;
+        gate.reset();
+        gate.setSmooth(Prefs.getSmooth(this));
+        gyro[0] = gyro[1] = gyro[2] = 0;
+        haveRaw = false;
+        haveLin = false;
+        wristOn = Prefs.getWristFilter(this);
+        stopOn = Prefs.getStopHide(this);
         // 灵敏模式用最快采样，强平滑模式用游戏级（约 20ms）省电
         int rate = Prefs.getSmooth(this)
                 ? SensorManager.SENSOR_DELAY_GAME
                 : SensorManager.SENSOR_DELAY_FASTEST;
-        sensorManager.registerListener(this, s, rate);
+        sensorManager.registerListener(this, accelSensor, rate);
+        if (hasLinear && linearSensor != null) {
+            sensorManager.registerListener(this, linearSensor, rate);
+        }
+        // 陀螺仪用最快采样：翻腕动作只有一两百毫秒，低频采样会漏掉峰值
+        if (hasGyro) {
+            sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_FASTEST);
+        }
     }
 
     /** 采样率是按偏好定的，偏好变了要重挂一次监听 */
@@ -229,6 +263,32 @@ public class OverlayService extends Service implements SensorEventListener {
 
     @Override
     public void onSensorChanged(SensorEvent event) {
+        int type = event.sensor.getType();
+
+        if (type == Sensor.TYPE_GYROSCOPE) {
+            gyro[0] = event.values[0];
+            gyro[1] = event.values[1];
+            gyro[2] = event.values[2];
+            return;
+        }
+
+        if (type == Sensor.TYPE_ACCELEROMETER) {
+            raw[0] = event.values[0];
+            raw[1] = event.values[1];
+            raw[2] = event.values[2];
+            haveRaw = true;
+        } else if (type == Sensor.TYPE_LINEAR_ACCELERATION) {
+            lin[0] = event.values[0];
+            lin[1] = event.values[1];
+            lin[2] = event.values[2];
+            haveLin = true;
+        } else {
+            return;
+        }
+
+        // 统一用原始加速度这一路当节拍，避免两路各自推进把时间轴搞乱
+        if (!haveRaw) return;
+
         long now = event.timestamp;
         float dt = 1.0f / 60.0f;
         if (lastTs != 0) {
@@ -238,32 +298,35 @@ public class OverlayService extends Service implements SensorEventListener {
         }
         lastTs = now;
 
-        float vx, vy;
-
-        if (event.sensor.getType() == Sensor.TYPE_LINEAR_ACCELERATION) {
-            vx = event.values[0];
-            vy = event.values[1];
-        } else {
-            float alpha = (float) (1.0 - Math.exp(-dt / 0.7f));
-            if (!smoothInit) {
-                gravity[0] = event.values[0];
-                gravity[1] = event.values[1];
-                gravity[2] = event.values[2];
-                smoothInit = true;
-            }
-            gravity[0] += (event.values[0] - gravity[0]) * alpha;
-            gravity[1] += (event.values[1] - gravity[1]) * alpha;
-            gravity[2] += (event.values[2] - gravity[2]) * alpha;
-            vx = event.values[0] - gravity[0];
-            vy = event.values[1] - gravity[1];
-        }
-
         // 设备坐标 -> 屏幕坐标（竖屏）：设备 +Y 朝上，屏幕 Y 朝下
-        float sx = vx;
-        float sy = -vy;
+        float rx = raw[0];
+        float ry = -raw[1];
+        float rz = raw[2];
+        float lx = lin[0];
+        float ly = -lin[1];
+        float lz = lin[2];
+
+        gate.update(rx, ry, rz, hasLinear && haveLin, lx, ly, lz,
+                gyro[0], gyro[1], gyro[2], hasGyro,
+                now / 1e9, wristOn, stopOn);
 
         if (cueView != null) {
-            cueView.pushAccel(sx, sy, dt);
+            // 手在翻：圆点原地收住（不是等手停下来才归位）
+            cueView.setRotating(gate.rotating);
+            if (gate.stationary) {
+                // 停稳了，圆点没有可补偿的运动，直接淡出（也顺便省电）
+                if (!stopHiddenNotified) {
+                    stopHiddenNotified = true;
+                    cueView.setStationary(true);
+                }
+                cueView.pushAccel(0f, 0f, dt);
+            } else {
+                if (stopHiddenNotified) {
+                    stopHiddenNotified = false;
+                    cueView.setStationary(false);
+                }
+                cueView.pushAccel(gate.outX, gate.outY, dt);
+            }
         }
     }
 
