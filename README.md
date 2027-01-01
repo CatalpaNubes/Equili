@@ -61,14 +61,6 @@
 
 ---
 
-### 构建
-
-```bash
-bash build.sh          # 需要 JDK 17+ 与 Android SDK 34
-```
-
-> 签名密钥请自行保管，勿提交仓库。
-
 ### 链接
 
 [爱发电](https://afdian.com/u/a25fc462fb7911f1b52652540083324c) · 154860285@qq.com
