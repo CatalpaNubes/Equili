@@ -84,7 +84,10 @@ if [ ! -f keystore.jks ]; then
     -dname "CN=Equili, OU=Dev, O=Dev, L=Weining, ST=Guizhou, C=CN" >/dev/null 2>&1
 fi
 
-"$BT/apksigner" sign --ks keystore.jks --ks-pass pass:android --key-pass pass:android \
+# 签名口令从环境变量读取（不要写进仓库）：EQK_PASS=库口令，EQK_KEYPASS=密钥口令（默认同库口令）
+SIGNPASS="${EQK_PASS:-android}"
+SIGNKEYPASS="${EQK_KEYPASS:-$SIGNPASS}"
+"$BT/apksigner" sign --ks keystore.jks --ks-pass pass:$SIGNPASS --key-pass pass:$SIGNKEYPASS \
   --out "$OUT" build/aligned.apk
 
 echo "构建完成：$OUT"
